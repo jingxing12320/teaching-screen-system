@@ -1,0 +1,27 @@
+{
+  "name": "teaching-screen-app",
+  "private": true,
+  "version": "1.0.0",
+  "devDependencies": {
+    "concurrently": "^8.2.2",
+    "wait-on": "^7.0.1",
+    "typescript": "^5.5.4"
+  },
+  "scripts": {
+    "setup": "npm ci && npm --prefix admin-frontend ci && npm --prefix big-screen-frontend ci && cargo fetch --locked",
+    "build:frontend": "npm --prefix admin-frontend run build && npm --prefix big-screen-frontend run build",
+    "build:backend": "cargo build --release --locked",
+    "build:web": "npm run build:frontend && npm run build:backend",
+    "build": "npm run build:web",
+    "start": "cargo run --release --locked",
+    "start:web": "npm start",
+    "start:dev": "npm run dev",
+    "dev:backend": "cargo run --locked",
+    "dev": "concurrently --kill-others --names backend,admin,screen \"cargo run --locked\" \"npm --prefix admin-frontend run dev -- --host 0.0.0.0 --port 5173 --strictPort\" \"npm --prefix big-screen-frontend run dev -- --host 0.0.0.0 --port 5174 --strictPort\"",
+    "test": "cargo test --locked",
+    "check": "cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings",
+    "test:compat": "node scripts/compare-render.cjs"
+  }
+}
+
+

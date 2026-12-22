@@ -1,0 +1,30 @@
+{
+  "kpi": {
+    "selected": [
+      "involvedClasses",
+      "involvedMajors",
+      "participantCount"
+    ],
+    "available": [
+      "courseTotals",
+      "currentClassHours",
+      "attendance",
+      "utilization",
+      "projectCount",
+      "participantCount",
+      "labCount",
+      "activeLabs",
+      "completionRate",
+      "totalPlannedAttendance",
+      "totalClassHours",
+      "totalCourses",
+      "involvedMajors",
+      "involvedClasses",
+      "avgStudentsPerCourse"
+    ]
+  },
+  "middleCharts": [
+    "bar",
+    "pie"
+  ]
+}

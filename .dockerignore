@@ -1,0 +1,9 @@
+# Allowlist: do not send databases, uploads, Node dependencies or Windows builds.
+**
+!Cargo.toml
+!Cargo.lock
+!backend-rust/
+!backend-rust/Cargo.toml
+!backend-rust/src/
+!backend-rust/src/**
+!教学屏幕应用使用说明.md

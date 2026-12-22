@@ -1,0 +1,30 @@
+name: teaching-screen
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: teaching-screen-backend:local
+    restart: unless-stopped
+    ports:
+      - "${BACKEND_PORT:-3000}:3000"
+    environment:
+      APP_ROOT: /app
+      DATA_DIR: /data
+      DB_FILE: /data/app.db
+      HOST: 0.0.0.0
+      PORT: "3000"
+      RUST_LOG: "${RUST_LOG:-info}"
+    volumes:
+      # Mount the whole directory, including uploads and SQLite WAL/SHM files.
+      - type: bind
+        source: ${BACKEND_DATA_DIR:-./backend/data}
+        target: /data
+      # Imported once into SQLite, then settings are stored in app.db.
+      - type: bind
+        source: ./backend/screen-config.json
+        target: /app/backend/screen-config.json
+        read_only: true
+        bind:
+          create_host_path: false
+    stop_grace_period: 30s
