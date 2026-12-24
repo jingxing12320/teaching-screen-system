@@ -5,8 +5,7 @@
   "devDependencies": {
     "@playwright/test": "^1.66.1",
     "concurrently": "^8.2.2",
-    "typescript": "^5.5.4",
-    "wait-on": "^7.0.1"
+    "typescript": "^5.5.4"
   },
   "scripts": {
     "setup": "npm ci && npm --prefix admin-frontend ci && npm --prefix big-screen-frontend ci && cargo fetch --locked",
