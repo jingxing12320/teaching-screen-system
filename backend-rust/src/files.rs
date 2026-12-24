@@ -1,6 +1,6 @@
 use crate::{ApiError, AppState, Result, db, id, number, projects, text};
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Multipart, Path, Request, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
@@ -181,6 +181,7 @@ fn segment(s: &str) -> String {
 pub async fn upload(
     State(state): State<AppState>,
     Path((n, kind)): Path<(String, String)>,
+    Extension(actor): Extension<crate::contracts::Identity>,
     mut multipart: Multipart,
 ) -> Result<Response> {
     let n = id(&n)?;
@@ -300,6 +301,12 @@ pub async fn upload(
                 "video_filename",
             ],
         )?;
+        crate::auth::audit(
+            &tx,
+            &actor.id,
+            "media_uploaded",
+            json!({"projectId":n,"field":url_key}),
+        )?;
         tx.commit()?;
         Ok(())
     })
@@ -312,6 +319,7 @@ pub async fn upload(
 pub async fn delete(
     State(state): State<AppState>,
     Path((n, kind)): Path<(String, String)>,
+    Extension(actor): Extension<crate::contracts::Identity>,
 ) -> Result<Json<Value>> {
     let n = id(&n)?;
     let (_, url_key, name_key, _, _) = kind_fields(&kind)?;
@@ -350,6 +358,12 @@ pub async fn delete(
         if references.is_empty() {
             remove_local(&state, url)?;
         }
+        crate::auth::audit(
+            &tx,
+            &actor.id,
+            "media_deleted",
+            json!({"projectId":n,"field":url_key}),
+        )?;
         tx.commit()?;
         Ok(json!({"message":"文件删除成功"}))
     })

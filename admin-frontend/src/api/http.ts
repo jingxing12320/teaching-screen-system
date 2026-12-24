@@ -3,16 +3,15 @@ import axios, { AxiosResponse } from 'axios'
 
 // 优先级：Electron 注入 > VITE_API_BASE > 默认开发/生产地址。
 const injected = (globalThis as any)?.electron?.API_BASE
-const isProduction = import.meta.env.PROD
-export const API_BASE = injected ?? (import.meta.env.VITE_API_BASE ?? (isProduction ? '/api' : 'http://localhost:3000/api'))
+export const API_BASE = injected ?? (import.meta.env.VITE_API_BASE ?? '/api')
 
 export const http = axios.create({
   baseURL: API_BASE,
-  withCredentials: false,
+  withCredentials: true,
   timeout: 15000,
 })
 
 http.interceptors.response.use(
   (resp: AxiosResponse) => resp,
-  (err: any) => Promise.reject(err)
+  (err: any) => { if (err.response?.status === 401 && !err.config?.url?.endsWith('/login') && !err.config?.url?.endsWith('/me')) window.dispatchEvent(new Event('session-expired')); return Promise.reject(err) }
 )

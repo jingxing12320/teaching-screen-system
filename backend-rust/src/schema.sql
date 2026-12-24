@@ -39,5 +39,11 @@ CREATE TABLE IF NOT EXISTS reservation_record (
  timeSlotId INTEGER REFERENCES time_slot(id), method TEXT NOT NULL DEFAULT 'LOTTERY', createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS student (studentId TEXT PRIMARY KEY, name TEXT NOT NULL, password TEXT NOT NULL, createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_slots_activity ON time_slot(activityId);
+CREATE INDEX IF NOT EXISTS idx_votes_activity_student ON student_vote(activityId,studentId,timeSlotId);
+CREATE INDEX IF NOT EXISTS idx_votes_slot ON student_vote(timeSlotId,activityId);
+CREATE INDEX IF NOT EXISTS idx_records_activity_student ON reservation_record(activityId,studentId);
+CREATE INDEX IF NOT EXISTS idx_projects_year ON projects(year);
+PRAGMA user_version = 1;
 INSERT OR IGNORE INTO config_kv VALUES ('semesterStartMondayISO','2025-09-01');
 INSERT OR IGNORE INTO banner VALUES (1,'实验成果可视化展示','info','2099-12-31T23:59:59+08:00',1,0,15);

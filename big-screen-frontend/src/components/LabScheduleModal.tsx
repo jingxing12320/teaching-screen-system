@@ -1,3 +1,4 @@
+import { apiFetch as fetch } from '../../../shared/request'
 // 功能：课表悬浮窗（按日期展示单个教室的课程列表）。
 import React, { useState, useEffect, useRef } from 'react'
 import { X, Calendar, Clock, User, BookOpen } from 'lucide-react'

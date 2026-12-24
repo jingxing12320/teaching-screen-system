@@ -20,10 +20,39 @@ fn fixture() -> (TempDir, AppState, Router) {
         .unwrap();
     }
     let state = AppState::open(root.clone(), root.join("data"), root.join("data/app.db")).unwrap();
+    {
+        let db = state.db.lock().unwrap();
+        for (token, subject, role) in
+            std::iter::once(("test-admin".to_owned(), "admin".to_owned(), "admin"))
+                .chain((0..100).map(|i| (format!("test-s{i}"), format!("s{i}"), "student")))
+                .chain([
+                    ("test-s".into(), "s".into(), "student"),
+                    ("test-a".into(), "a".into(), "student"),
+                    ("test-b".into(), "b".into(), "student"),
+                    ("test-c".into(), "c".into(), "student"),
+                ])
+        {
+            db.execute(
+                "INSERT INTO auth_session VALUES (?,?,?,unixepoch()+3600)",
+                rusqlite::params![
+                    teaching_screen_server::auth::token_hash(&token),
+                    subject,
+                    role
+                ],
+            )
+            .unwrap();
+        }
+    }
     (dir, state.clone(), app(state))
 }
 async fn call(router: &Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+    let token = body
+        .get("studentId")
+        .and_then(Value::as_str)
+        .map(|id| format!("test-{id}"))
+        .unwrap_or_else(|| "test-admin".into());
     let request = Request::builder()
+        .header("cookie", format!("teaching_session={token}"))
         .method(method)
         .uri(path)
         .header("content-type", "application/json")
@@ -404,6 +433,7 @@ async fn chinese_media_range_upload_delete_and_traversal() {
         .clone()
         .oneshot(
             Request::builder()
+                .header("cookie", "teaching_session=test-admin")
                 .method("POST")
                 .uri(format!("/api/projects/{}/papers", p["id"]))
                 .header("content-type", "multipart/form-data; boundary=boundary")
@@ -420,6 +450,7 @@ async fn chinese_media_range_upload_delete_and_traversal() {
         .clone()
         .oneshot(
             Request::builder()
+                .header("cookie", "teaching_session=test-admin")
                 .uri(format!("/api/projects/{}/paper", p["id"]))
                 .header("range", "bytes=0-4")
                 .body(Body::empty())
@@ -570,4 +601,374 @@ async fn existing_typeorm_database_is_readable_without_modifying_source() {
     ] {
         ok(&router, "GET", p, Value::Null).await;
     }
+}
+
+async fn raw(
+    router: &Router,
+    method: &str,
+    path: &str,
+    body: Value,
+    cookie: Option<&str>,
+) -> (StatusCode, Value, String) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json");
+    if let Some(cookie) = cookie {
+        request = request.header("cookie", cookie);
+    }
+    let response = router
+        .clone()
+        .oneshot(request.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let cookie = response
+        .headers()
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        cookie,
+    )
+}
+#[tokio::test]
+async fn authentication_roles_expiry_and_csrf() {
+    let (_dir, state, router) = fixture();
+    assert_eq!(
+        raw(
+            &router,
+            "POST",
+            "/api/classes",
+            json!({"name":"unauthorized"}),
+            None
+        )
+        .await
+        .0,
+        401
+    );
+    assert_eq!(
+        raw(
+            &router,
+            "GET",
+            "/api/reservations/1/records",
+            Value::Null,
+            None
+        )
+        .await
+        .0,
+        401
+    );
+    assert_eq!(
+        raw(
+            &router,
+            "POST",
+            "/api/classes",
+            json!({}),
+            Some("teaching_session=test-s1")
+        )
+        .await
+        .0,
+        403
+    );
+    assert_eq!(
+        raw(
+            &router,
+            "GET",
+            "/api/reservations/init-students",
+            Value::Null,
+            Some("teaching_session=test-admin")
+        )
+        .await
+        .0,
+        404
+    );
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/classes")
+        .header("origin", "https://untrusted.invalid")
+        .header("host", "localhost:3000")
+        .header("cookie", "teaching_session=test-admin")
+        .body(Body::from("{}"))
+        .unwrap();
+    assert_eq!(router.clone().oneshot(request).await.unwrap().status(), 403);
+    state
+        .db
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE auth_session SET expires_at=0 WHERE subject='s1'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        raw(
+            &router,
+            "POST",
+            "/api/reservations/1/vote",
+            json!({}),
+            Some("teaching_session=test-s1")
+        )
+        .await
+        .0,
+        401
+    );
+}
+#[tokio::test]
+async fn identity_is_bound_to_session_and_tie_resolution_is_audited() {
+    let (_dir, state, router) = fixture();
+    let (activity, slots) =
+        create_activity(&router, 3, json!(["1", "2", "3", "4", "5", "6"])).await;
+    let body = json!({"studentId":"someone-else","slots":slots.iter().map(|s|s["id"].clone()).collect::<Vec<_>>()});
+    assert!(
+        raw(
+            &router,
+            "POST",
+            &format!("/api/reservations/{activity}/vote"),
+            body,
+            Some("teaching_session=test-s1")
+        )
+        .await
+        .0
+        .is_success()
+    );
+    assert_eq!(
+        db::one(
+            &state.db.lock().unwrap(),
+            "SELECT studentId FROM student_vote LIMIT 1",
+            &[]
+        )
+        .unwrap()["studentId"],
+        "s1"
+    );
+    ok(
+        &router,
+        "POST",
+        &format!("/api/reservations/{activity}/settle"),
+        json!({}),
+    )
+    .await;
+    let path = format!("/api/reservations/{activity}/resolve-tie");
+    let selected: Vec<_> = slots[..5].iter().map(|s| s["id"].clone()).collect();
+    assert_eq!(
+        call(
+            &router,
+            "POST",
+            &path,
+            json!({"slotIds":[1,1,1,1,1],"reason":"重复"})
+        )
+        .await
+        .0,
+        400
+    );
+    assert_eq!(
+        raw(
+            &router,
+            "POST",
+            &path,
+            json!({"slotIds":selected,"reason":"学生越权"}),
+            Some("teaching_session=test-s1")
+        )
+        .await
+        .0,
+        403
+    );
+    ok(
+        &router,
+        "POST",
+        &path,
+        json!({"slotIds":selected,"reason":"管理员确认平票结果"}),
+    )
+    .await;
+    assert_eq!(
+        call(
+            &router,
+            "POST",
+            &path,
+            json!({"slotIds":selected,"reason":"重复裁决"})
+        )
+        .await
+        .0,
+        400
+    );
+    let conn = state.db.lock().unwrap();
+    assert_eq!(
+        db::one(
+            &conn,
+            "SELECT status FROM reservation_activity WHERE id=?",
+            &[activity.into()]
+        )
+        .unwrap()["status"],
+        "ROUND2_SCRAMBLE"
+    );
+    assert!(
+        db::one(
+            &conn,
+            "SELECT details FROM audit_log WHERE action LIKE '%resolve-tie'",
+            &[]
+        )
+        .unwrap()["details"]
+            .as_str()
+            .unwrap()
+            .contains("管理员确认")
+    );
+}
+#[tokio::test]
+async fn legacy_password_migration_login_logout_and_rate_limit() {
+    let (dir, state, router) = fixture();
+    state.db.lock().unwrap().execute("INSERT INTO student(studentId,name,password) VALUES ('legacy','旧学生','old-password')",[]).unwrap();
+    drop(router);
+    drop(state);
+    let state = AppState::open(
+        dir.path().into(),
+        dir.path().join("data"),
+        dir.path().join("data/app.db"),
+    )
+    .unwrap();
+    let hash: String = state
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT password FROM student WHERE studentId='legacy'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(hash.starts_with("$argon2id$"));
+    let router = app(state.clone());
+    let (status, _, cookie) = raw(
+        &router,
+        "POST",
+        "/api/reservations/login",
+        json!({"studentId":"legacy","password":"old-password"}),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(cookie.contains("HttpOnly"));
+    assert!(cookie.contains("SameSite=Strict"));
+    let cookie = cookie.split(';').next().unwrap();
+    assert_eq!(
+        raw(&router, "GET", "/api/auth/me", Value::Null, Some(cookie))
+            .await
+            .1["id"],
+        "legacy"
+    );
+    assert_eq!(
+        raw(
+            &router,
+            "POST",
+            "/api/auth/password",
+            json!({"currentPassword":"old-password","newPassword":"new-password-long"}),
+            Some(cookie)
+        )
+        .await
+        .0,
+        204
+    );
+    assert_eq!(
+        raw(&router, "GET", "/api/auth/me", Value::Null, Some(cookie))
+            .await
+            .0,
+        401
+    );
+    let (_, _, second) = raw(
+        &router,
+        "POST",
+        "/api/reservations/login",
+        json!({"studentId":"legacy","password":"new-password-long"}),
+        None,
+    )
+    .await;
+    let second = second.split(';').next().unwrap();
+    assert_eq!(
+        raw(&router, "POST", "/api/auth/logout", json!({}), Some(second))
+            .await
+            .0,
+        204
+    );
+    assert_eq!(
+        raw(&router, "GET", "/api/auth/me", Value::Null, Some(second))
+            .await
+            .0,
+        401
+    );
+    for _ in 0..5 {
+        assert_eq!(
+            raw(
+                &router,
+                "POST",
+                "/api/reservations/login",
+                json!({"studentId":"legacy","password":"wrong"}),
+                None
+            )
+            .await
+            .0,
+            401
+        );
+    }
+    assert_eq!(
+        raw(
+            &router,
+            "POST",
+            "/api/reservations/login",
+            json!({"studentId":"legacy","password":"wrong"}),
+            None
+        )
+        .await
+        .0,
+        429
+    );
+}
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // Deliberately hold the writer to prove independent readers progress.
+async fn backup_restore_media_and_readers_during_writer_lock() {
+    let (dir, state, router) = fixture();
+    std::fs::write(state.data.join("uploads/sample.txt"), "media").unwrap();
+    ok(
+        &router,
+        "POST",
+        "/api/classes",
+        json!({"name":"backup-class","student_count":20,"major":"test"}),
+    )
+    .await;
+    let snapshot = teaching_screen_server::maintenance::backup(&state).unwrap();
+    assert!(snapshot.join("COMPLETE").exists());
+    teaching_screen_server::maintenance::verify(&snapshot.join("app.db")).unwrap();
+    let restored = dir.path().join("restored");
+    teaching_screen_server::maintenance::copy_tree(&snapshot, &restored).unwrap();
+    let recovered =
+        AppState::open(dir.path().into(), restored.clone(), restored.join("app.db")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(restored.join("uploads/sample.txt")).unwrap(),
+        "media"
+    );
+    assert_eq!(
+        db::one(
+            &recovered.db.lock().unwrap(),
+            "SELECT name FROM classes LIMIT 1",
+            &[]
+        )
+        .unwrap()["name"],
+        "backup-class"
+    );
+    // Public readers use independent WAL connections, even while the writer mutex is occupied.
+    let guard = state.db.lock().unwrap();
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        raw(&router, "GET", "/api/labs", Value::Null, None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.0, 200);
+    drop(guard);
+    assert_eq!(
+        raw(&router, "GET", "/ready", Value::Null, None).await.0,
+        200
+    );
 }

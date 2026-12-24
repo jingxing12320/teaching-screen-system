@@ -1,8 +1,8 @@
+import { apiFetch as fetch } from '../../../shared/request'
 // 功能：大屏端接口封装。
 import type { RenderResponse, VisualizationConfig } from './types';
 
-const isProduction = import.meta.env.PROD;
-export const API_BASE = import.meta.env.VITE_API_BASE ?? (isProduction ? '/api' : 'http://localhost:3000/api');
+export const API_BASE = import.meta.env.VITE_API_BASE ?? '/api';
 
 export type Scope = 'week' | 'semester';
 
@@ -11,6 +11,7 @@ export async function fetchRender(params: {
   lab: 'all' | number;
   scope: Scope;
   dataAnalysisConfig?: any;
+  signal?: AbortSignal;
 }) {
   const qs = new URLSearchParams();
   if (params.date) qs.set('date', params.date);
@@ -20,7 +21,7 @@ export async function fetchRender(params: {
     qs.set('dataAnalysisConfig', JSON.stringify(params.dataAnalysisConfig));
   }
 
-  const res = await fetch(`${API_BASE}/render?${qs.toString()}`);
+  const res = await fetch(`${API_BASE}/render?${qs.toString()}`, { signal: params.signal });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = (await res.json()) as RenderResponse;
   return data;
@@ -59,8 +60,8 @@ export async function fetchScreenVersion() {
 }
 
 // 获取所有配置（合并接口）。
-export async function fetchAllConfig() {
-  const res = await fetch(`${API_BASE}/config/all-config`);
+export async function fetchAllConfig(signal?: AbortSignal) {
+  const res = await fetch(`${API_BASE}/config/all-config`, { signal });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   return data;

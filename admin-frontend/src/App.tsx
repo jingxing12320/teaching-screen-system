@@ -35,6 +35,7 @@ export default function App() {
             { key: '/global', label: <Link to="/global">全局设置</Link> },
             { key: '/visualization', label: <Link to="/visualization">可视化控制</Link> },
             { key: '/guide', label: <Link to="/guide">用户指南</Link> },
+            { key: '/accounts', label: <Link to="/accounts">账号与审计</Link> },
           ]}
           style={{ flex: 1, background: 'transparent' }}
         />

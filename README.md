@@ -1,6 +1,6 @@
 # 教学大屏应用（Rust 后端）
 
-后端已迁移至 Rust / Axum / SQLite，管理端和大屏保留 React。默认入口已切换到 Rust；运行新后端不需要 Node.js。Node.js 仅用于前端开发、构建和可选的新旧实现对照。
+后端使用 Rust / Axum / SQLite，管理端和大屏保留 React。旧 NestJS 实现已删除；运行后端不需要 Node.js。Node.js 仅用于前端开发和构建。
 
 ## 启动
 
@@ -104,7 +104,7 @@ docker compose up -d --build    # 代码更新后重新构建并启动
 | 对外课表 | `/api/lab-schedule`：日课表、周课表 |
 | 配置 | `/api/config`、`/api/settings/config`：学期、调休、显示模式、图表、标题、刷新版本 |
 | 公告 | `/api/announcement/banner` |
-| 预约 | `/api/reservations`：活动发布、学生登录、测试账号初始化、投票、摇号、抢课、名单、个人结果、结束活动 |
+| 预约 | `/api/reservations`：活动发布、学生登录、投票、摇号、抢课、名单、个人结果、结束活动 |
 | 大屏聚合 | `/api/render`：KPI、热力图、项目轮播、专业/课程/教师等统计及筛选 |
 | 资源 | `/uploads/*`、`/api/user-guide`、`/health` |
 
@@ -117,7 +117,7 @@ docker compose up -d --build    # 代码更新后重新构建并启动
 - 公告遵循 `visible`，重启不再覆盖自定义公告。大屏读取直接计算最新结果，不保留旧后端的 10 秒缓存。
 - 上传采用流式写入，限制与原版一致：图片 5 MiB、PDF 20 MiB、视频 100 MiB。文件名包含项目 ID 和随机后缀，避免同名项目覆盖；旧 URL 继续可读。替换上传保留旧文件以避免破坏历史共享链接，可能留下不再引用的文件。
 - 文件访问限定在上传目录内，拒绝目录穿越。单文件删除会检查其他项目是否仍引用该 URL。清空业务数据删除项目、课表、班级、公告及项目引用的媒体，保留配置和预约数据；不递归清理未被引用的历史文件。
-- 登录和活动阶段协议沿用原版，没有在本次迁移中引入新的身份令牌/管理员权限系统。第 5、6 名平票仍进入原有 `PENDING_ADMIN` 状态；原项目没有人工裁决接口，本次未扩展该流程。
+- 管理员和学生使用服务端会话；学生身份由会话确定。平票进入 `PENDING_ADMIN`，管理员在排课页面选择最终时间段并填写原因，系统在事务内完成摇号并记录审计。
 
 ## 验证
 
@@ -126,28 +126,66 @@ cargo test --locked
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 npm run build:frontend
+npx playwright install chromium
+npm run test:e2e
 ```
 
 集成测试使用临时数据库，覆盖配置持久化、课表回滚、批量导入、项目生命周期、预约并发/回滚、中文媒体上传和 Range 请求、路径校验、夏令时和原 TypeORM 数据库读取。存在原数据库时通过只读连接生成临时快照验证，不修改业务数据库。
 
-保留的旧后端还可用于大屏数据对照：
-
-```powershell
-# 仅对照测试需要旧 Node 依赖；正常运行 Rust 不需要。
-npm --prefix backend ci
-cargo build --locked
-npm run test:compat
-```
-
-对照脚本创建两份临时数据库，逐字段比较 4 组大屏查询和 8 项项目/课表/配置/预约读取接口，并检查构建后的前端页面与用户指南可通过 HTTP 访问，结束后关闭服务并删除临时快照。运行前先执行 `npm run build:frontend`。
+迁移时已完成 4 组大屏查询和 8 项读取接口的新旧逐字段对照。旧源码及依赖已删除，对照脚本随之移除；现有 Rust 集成测试独立运行，不依赖 Node 后端。
 
 ## 代码布局
 
 - `backend-rust/src/`：Rust 服务；按配置、项目、班级、课表、预约、统计和文件服务拆分模块。
 - `backend-rust/src/schema.sql`：兼容旧表结构的初始化 SQL。
 - `backend-rust/tests/api.rs`：HTTP 集成与事务测试。
-- `scripts/compare-render.cjs`：新旧大屏数据对照。
-- `backend/src/`：保留原 NestJS 实现供对照/回退，不再是默认启动入口。
+- `backend/data/`：持久化数据库与上传文件，保留原路径。
+- `backend/screen-config.json`：首次启动时导入的大屏配置。
 - `admin-frontend/`、`big-screen-frontend/`：保留原前端源码与界面。
 
-如果需要回退，停止 Rust 后端后，使用原 `backend/package.json` 中的启动命令，并恢复备份中的 `screen-config.json`；Rust 期间保存的新大屏设置位于 SQLite，旧 FigureController 不会读取这些设置。
+`backend/` 仅作为数据和初始配置目录保留，不再包含 Node 后端源码、依赖或启动命令。
+
+
+## 登录与升级
+
+首次启动创建管理员 `admin`。如果未设置 `ADMIN_PASSWORD`（至少 12 字节，仅首次初始化使用），随机密码写入 `backend/data/admin-bootstrap.txt`（Docker 内 `/data/admin-bootstrap.txt`）。在本机查看该文件，登录管理端后点击“修改密码”；修改后所有该账号会话失效，并移除首次凭据文件。不要提交或公开该文件。通过环境变量初始化时，首次启动后应移除环境变量中的密码。
+
+现有学生账号保留。启动时先生成 `backups/before-auth-*` 完整快照，再把旧明文密码转换为 Argon2id 哈希。原密码仍可登录；迁移快照仍包含旧密码，应限制备份目录访问并在确认迁移和恢复无误后按数据保留要求处理。管理端“账号与审计”可创建学生账号、查看最近 200 条操作记录。旧的测试账号初始化接口已删除。
+
+会话 Cookie 为 HttpOnly / SameSite=Strict，有效期 8 小时，数据库中仅存储随机令牌的 SHA-256 摘要。每个账号 15 分钟内连续失败 5 次后暂时限制登录，密码计算最多并发 4 项；这些限流状态在重启后重置。学生预约及结果查询忽略客户端提交的学号，使用会话身份；管理操作必须为管理员。大屏和公开展示数据无需登录。管理员与学生使用同一个浏览器会话；需要同时操作时使用不同浏览器配置或隐私窗口。
+
+开发默认走 Vite `/api` 代理。`ALLOWED_ORIGINS` 设置允许的跨域前端源（逗号分隔，精确到协议和端口），同源部署不需要添加来源。对外部署使用 HTTPS，并设置 `COOKIE_SECURE=true`；默认 `false` 便于本机 HTTP 使用。若显式设置跨站 `VITE_API_BASE`，应改用同站反向代理以满足 SameSite Cookie 策略。
+
+## 备份与恢复
+
+服务启动后自动执行一次备份，之后每 24 小时备份数据库及上传目录。`BACKUP_INTERVAL_HOURS=0` 关闭定时备份；`BACKUP_KEEP` 默认保留最近 7 个完整 `snapshot-*` 快照，设为 `0` 不自动清理。迁移前快照及其他手工备份不自动清理。备份在写入锁内生成 SQLite `VACUUM INTO` 快照并复制媒体，期间写请求等待，公开读取仍可进行；大量媒体时应将备份安排在低峰期。建议将完整快照再复制到另一块磁盘或独立备份存储。
+
+手工 Docker 备份先停服务，避免另一个进程同时修改媒体：
+
+```powershell
+docker compose stop backend
+docker compose run --rm backend backup
+docker compose up -d
+```
+
+恢复只允许写入空目录，不覆盖现有数据。将下面的 `<快照目录名>` 替换为包含 `COMPLETE` 文件的备份目录名：
+
+```powershell
+docker compose stop backend
+docker compose run --rm backend verify-backup /data/backups/<快照目录名>/app.db
+docker compose run --rm backend restore /data/backups/<快照目录名> /data/restored
+$env:BACKEND_DATA_DIR = "D:/teaching-screen-main/backend/data/restored"
+docker compose up -d
+```
+
+恢复会清除会话，所有用户重新登录。备份中的 `screen-config.json` 也会复制到恢复目录，当前配置主要保存在数据库中。只复制一份在线 `app.db` 不能替代上述备份流程。
+
+## 运行检查与接口类型
+
+- `/health`：进程存活；`/ready`：数据库可查询且上传目录可访问。Docker 健康检查使用 `/ready`。
+- 请求日志包含响应状态与耗时；业务写入、账号变更和平票裁决另写入 `audit_log`，不记录密码。最新记录见管理端“账号与审计”。
+- 数据库使用一个写连接、四个只读连接；多查询读取在同一个 WAL 快照内完成。大屏课表查询按日期范围筛选，预约常用查询新增索引。
+- 大屏网络请求有 15 秒超时、GET 有限重试、无取消信号的相同 GET 去重；轮询在上次完成后再调度，失败时退避至 30 秒。每分钟重新获取统计，避免只依赖版本号刷新；离线保留最近数据并显示最后更新时间。
+- 登录、身份、密码、创建预约、平票裁决使用 Rust 请求结构和状态枚举。`cargo test --lib` 自动导出 `shared/contracts/` TypeScript 类型；前端直接导入，避免重复定义。其他历史接口暂保留兼容 JSON 契约。
+- `/api/openapi.json` 自动生成认证与已类型化预约接口文档；它不是全部历史 API 的目录。
+- `.github/workflows/checks.yml` 执行格式检查、Clippy、后端测试、前端构建、Playwright 和 Docker 重启持久化验证。浏览器测试使用 3100 端口和临时数据；不会使用业务数据库。

@@ -1,5 +1,6 @@
+import { apiFetch as fetch } from '../../../shared/request'
 // 功能：大屏主页面（拉取数据并组织各组件展示）。
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useRef } from 'react'
 import { API_BASE, fetchRender, fetchAllConfig, type Scope } from '../lib/api'
 import type { RenderResponse, SpotlightItem, Project, ScreenDisplayMode, ScreenFixedConfig, VisualizationConfig, KPIMetric } from '../lib/types'
 
@@ -84,13 +85,33 @@ export default function Screen() {
   const [screenFixedConfig, setScreenFixedConfig] = useState<ScreenFixedConfig>({ width: 1920, height: 1080, scale: 100 })
   const [visualizationConfig, setVisualizationConfig] = useState<VisualizationConfig | null>(null)
   const [windowHeight, setWindowHeight] = useState(window.innerHeight)
-  const [currentVersion, setCurrentVersion] = useState<number>(0)
+  const versionRef = useRef(-1)
+  const [lastUpdated,setLastUpdated]=useState<number | null>(null)
+  const [offline,setOffline]=useState(!navigator.onLine)
+  const [showLogin,setShowLogin]=useState(false)
   const [projectListTitle, setProjectListTitle] = useState<string>('第1期训练营')
   const [isReservationOpen, setIsReservationOpen] = useState(false)
   const [isScrambleOpen, setIsScrambleOpen] = useState(false)
-  const [isLoggedIn, setIsLoggedIn] = useState(!!localStorage.getItem('studentId'))
+  const [isLoggedIn, setIsLoggedIn] = useState(false)
   const [activeChartKeys, setActiveChartKeys] = useState<string[]>(['bar', 'donut']);
 
+  useEffect(() => {
+    let active=true
+    fetch('/api/auth/me').then(async response=>{
+      if(!response.ok)return
+      const user=await response.json()
+      if(active && user.role==='student') {localStorage.setItem('studentId',user.id);localStorage.setItem('studentName',user.name);setIsLoggedIn(true)}
+    }).catch(()=>{})
+    const expired=()=>{setIsLoggedIn(false);setShowLogin(true);setIsReservationOpen(false);setIsScrambleOpen(false)}
+    const disconnected=()=>setOffline(true)
+    window.addEventListener('session-expired',expired)
+    window.addEventListener('offline',disconnected)
+    return ()=>{active=false;window.removeEventListener('session-expired',expired);window.removeEventListener('offline',disconnected)}
+  },[])
+  const remember = (value:RenderResponse) => {
+    const timestamp=Date.now();setData(value);setLastUpdated(timestamp);setOffline(false);setError(null)
+    try {localStorage.setItem(`screen:last:${lab}:${scope}`,JSON.stringify({value,timestamp}))} catch { /* Storage quota must not stop display. */ }
+  }
   const loadMiddleCharts = async () => {
     try {
       const res = await fetch(`${API_BASE}/settings/config`)
@@ -163,7 +184,7 @@ export default function Screen() {
           //setScreenMode(allConfig.displayMode.mode)
           setScreenFixedConfig(allConfig.fixedConfig)
           setVisualizationConfig(allConfig.visualization)
-          setCurrentVersion(allConfig.version.value)
+          versionRef.current=allConfig.version.value
           setProjectListTitle(allConfig.projectListTitle || '第1期训练营')
         }
       } catch (error) {
@@ -217,19 +238,21 @@ export default function Screen() {
     loadScreenConfig()
 
     // 加载数据（防抖 300ms）。
+    const controller=new AbortController()
+    try {const cached=JSON.parse(localStorage.getItem(`screen:last:${lab}:${scope}`)||'null');if(cached?.value){setData(cached.value);setLastUpdated(cached.timestamp)}}catch{}
     setLoading(true); setError(null)
     const timer = setTimeout(() => {
-      fetchRender({ lab, scope })
+      fetchRender({ lab, scope, signal: controller.signal })
         .then(res => {
           if (mounted) {
             console.log('数据加载成功:', res.projectStats5y?.length || 0, '条统计记录')
-            setData(res)
+            remember(res)
           }
         })
         .catch(e => {
           if (mounted) {
             console.error('数据加载失败:', e)
-            setError(String(e))
+            setError(String(e));setOffline(true)
           }
         })
         .finally(() => { if (mounted) setLoading(false) })
@@ -238,34 +261,37 @@ export default function Screen() {
     return () => {
       mounted = false
       clearTimeout(timer)
+      controller.abort()
     }
   }, [lab, scope])
 
-  // 版本号检查：每 5 秒检查一次变化。
+  // Schedule the next poll after completion, so slow networks never overlap polls.
   useEffect(() => {
-    const checkVersion = async () => {
+    let active=true, failures=0, lastRender=0, running=false
+    let timer:ReturnType<typeof setTimeout>
+    const controller=new AbortController()
+    const poll=async()=>{
+      if(running || !active)return
+      running=true
       try {
-        const allConfig = await fetchAllConfig()
-        if (allConfig.version.value > currentVersion) {
-          console.log(`版本号变化: ${currentVersion} -> ${allConfig.version.value}, 刷新数据`)
-          setCurrentVersion(allConfig.version.value)
-          setLoading(true)
-          const [dataRes] = await Promise.all([
-            fetchRender({ lab, scope }),
-            loadMiddleCharts()
-          ])
-          setData(dataRes)
-          setVisualizationConfig(allConfig.visualization)
-          setLoading(false)
+        const allConfig=await fetchAllConfig(controller.signal)
+        if(!active)return
+        if(allConfig.version.value!==versionRef.current || Date.now()-lastRender>=60000){
+          const dataRes=await fetchRender({lab,scope,signal:controller.signal})
+          if(!active)return
+          remember(dataRes);setVisualizationConfig(allConfig.visualization)
+          await loadMiddleCharts()
+          versionRef.current=allConfig.version.value;lastRender=Date.now()
         }
-      } catch (error) {
-        console.warn('版本号检查失败:', error)
-      }
+        failures=0;setOffline(false);setError(null)
+      }catch(e){if(active){failures++;setOffline(true);setError('连接中断，保留最近数据并自动重试')}}
+      finally {running=false;if(active){setLoading(false);timer=setTimeout(poll,Math.min(30000,5000*2**failures))}}
     }
-
-    const interval = setInterval(checkVersion, 5000) // 5 秒检查一次
-    return () => clearInterval(interval)
-  }, [lab, scope, currentVersion])
+    const reconnect=()=>{clearTimeout(timer); /* The next bounded poll will refresh safely. */ timer=setTimeout(poll,5000)}
+    timer=setTimeout(poll,5000)
+    window.addEventListener('online',reconnect)
+    return ()=>{active=false;clearTimeout(timer);controller.abort();window.removeEventListener('online',reconnect)}
+  },[lab,scope])
 
   const showBanner = useMemo(() => {
     if (!data?.banner) return false
@@ -294,8 +320,8 @@ export default function Screen() {
       }}
     >
       {/* 🌟 防盗门逻辑：如果没有登录，就显示全屏登录框，挡住后面所有内容 */}
-      {!isLoggedIn && (
-        <LoginOverlay onLoginSuccess={() => setIsLoggedIn(true)} />
+      {!isLoggedIn && showLogin && (
+        <LoginOverlay onLoginSuccess={() => {setIsLoggedIn(true);setShowLogin(false)}} onClose={() => setShowLogin(false)} />
       )}
 
       {/* 如果登录了，才在右上角显示一句欢迎语（可选） */}
@@ -306,8 +332,9 @@ export default function Screen() {
             👤 欢迎, {localStorage.getItem('studentName') || localStorage.getItem('studentId')}
           </div>
           <button
-            onClick={() => {
+            onClick={async () => {
               if (window.confirm('确定要退出登录吗？')) {
+                const response=await fetch('/api/auth/logout',{method:'POST'});if(!response.ok)return;
                 localStorage.removeItem('studentId');
                 localStorage.removeItem('studentName');
                 setIsLoggedIn(false); // 触发页面重新拦截
@@ -455,6 +482,7 @@ export default function Screen() {
 
         <ScrambleReservationModal isOpen={isScrambleOpen} onClose={() => setIsScrambleOpen(false)} />
 
+        <div role="status" className="fixed bottom-1 left-2 text-xs text-slate-400 z-50">{offline ? '离线 · 展示最近数据' : '在线'} · 最后更新：{lastUpdated ? new Date(lastUpdated).toLocaleString() : '等待数据'}</div>
         {error && <div className="fixed bottom-4 right-4 text-red-400 bg-black/80 p-2 rounded">加载失败：{error}</div>}
       </main>
 
@@ -463,7 +491,7 @@ export default function Screen() {
 
         {/* 📅 实验预约按钮 (蓝色) */}
         <button
-          onClick={() => setIsReservationOpen(true)}
+          onClick={() => isLoggedIn ? setIsReservationOpen(true) : setShowLogin(true)}
           // 1. 整体字号由 text-lg 缩小为 text-sm
           // 2. 宽度 px-3 缩小为 px-2.5，高度 py-6 缩小为 py-5
           // 3. 内部间距 gap-3 缩小为 gap-2
@@ -476,14 +504,14 @@ export default function Screen() {
           </span>
         </button>
 
-        {/* ⚡ 测抢课按钮 (橙色) */}
+        {/* ⚡ 补选抢课按钮 (橙色) */}
         <button
-          onClick={() => setIsScrambleOpen(true)}
+          onClick={() => isLoggedIn ? setIsScrambleOpen(true) : setShowLogin(true)}
           className="bg-gradient-to-l from-orange-600 to-red-500 text-white font-bold text-sm px-1 py-2 rounded-l-xl shadow-[-5px_5px_20px_rgba(249,115,22,0.3)] hover:-translate-x-2 transition-transform duration-300 flex flex-col items-center gap-2 border-y border-l border-orange-400/50"
         >
           <span className="text-lg">⚡</span>
           <span style={{ writingMode: 'vertical-rl', textOrientation: 'upright' }} className="tracking-widest">
-            测抢课
+            补选抢课
           </span>
         </button>
 

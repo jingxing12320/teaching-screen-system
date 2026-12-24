@@ -1,10 +1,15 @@
+pub mod auth;
+mod auth_routes;
 mod classes;
 mod config;
+pub mod contracts;
 pub mod db;
 mod files;
 mod labs;
+pub mod maintenance;
 mod projects;
 mod render;
+mod reservation_routes;
 mod reservations;
 pub mod time;
 
@@ -13,6 +18,7 @@ use axum::{
     body::to_bytes,
     extract::{DefaultBodyLimit, Query, Request, State},
     http::StatusCode,
+    middleware,
     response::{IntoResponse, Redirect, Response},
     routing::{any, get},
 };
@@ -21,11 +27,16 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Instant,
 };
 use tower_http::{
     cors::CorsLayer,
     services::{ServeDir, ServeFile},
+    trace::TraceLayer,
 };
 
 pub type Result<T> = std::result::Result<T, ApiError>;
@@ -75,6 +86,13 @@ pub struct AppState {
     pub db: Arc<Mutex<Connection>>,
     pub root: PathBuf,
     pub data: PathBuf,
+    pub database: PathBuf,
+    pub readers: Arc<Vec<Mutex<Connection>>>,
+    pub next_reader: Arc<AtomicUsize>,
+    pub login_attempts: Arc<Mutex<HashMap<String, (u32, Instant)>>>,
+    pub allowed_origins: Arc<Vec<String>>,
+    pub secure_cookie: bool,
+    pub login_slots: Arc<tokio::sync::Semaphore>,
 }
 impl AppState {
     pub fn open(root: PathBuf, data: PathBuf, database: PathBuf) -> Result<Self> {
@@ -82,9 +100,10 @@ impl AppState {
         if let Some(parent) = database.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let db = Connection::open(database)?;
+        let mut db = Connection::open(&database)?;
         db.busy_timeout(std::time::Duration::from_secs(10))?;
         db::initialize(&db)?;
+        auth::initialize(&mut db, &data)?;
         let empty_labs: bool = db.query_row("SELECT count(*)=0 FROM labs", [], |r| r.get(0))?;
         if empty_labs {
             db.execute_batch("INSERT OR IGNORE INTO labs VALUES (1,'西116',40),(2,'西108',36),(3,'西106',32),(4,'西102',30),(5,'东131',28);")?;
@@ -99,17 +118,45 @@ impl AppState {
                 &[value.to_string().into()],
             )?;
         }
+        let mut readers = Vec::new();
+        for _ in 0..4 {
+            let reader =
+                Connection::open_with_flags(&database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            reader.busy_timeout(std::time::Duration::from_secs(5))?;
+            readers.push(Mutex::new(reader));
+        }
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             root,
             data,
+            database,
+            readers: Arc::new(readers),
+            next_reader: Arc::new(AtomicUsize::new(0)),
+            login_attempts: Arc::new(Mutex::new(HashMap::new())),
+            allowed_origins: Arc::new(std::env::var("ALLOWED_ORIGINS").unwrap_or_else(|_|"http://localhost:5173,http://localhost:5174,http://127.0.0.1:5173,http://127.0.0.1:5174".into()).split(',').map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).collect()),
+            secure_cookie: std::env::var("COOKIE_SECURE").as_deref()==Ok("true"),
+            login_slots: Arc::new(tokio::sync::Semaphore::new(4)),
         })
     }
 }
 pub fn app(state: AppState) -> Router {
     let admin = state.root.join("admin-frontend/dist");
     let screen = state.root.join("big-screen-frontend/dist");
+    let origins: Vec<axum::http::HeaderValue> = state
+        .allowed_origins
+        .iter()
+        .filter_map(|s| s.parse().ok())
+        .collect();
     Router::new()
+        .merge(auth_routes::router())
+        .route(
+            "/api/reservations/create",
+            axum::routing::post(reservation_routes::create),
+        )
+        .route(
+            "/api/reservations/{id}/resolve-tie",
+            axum::routing::post(reservation_routes::resolve_tie),
+        )
         .route("/", get(|| async { Redirect::temporary("/admin/") }))
         .route(
             "/health",
@@ -118,6 +165,7 @@ pub fn app(state: AppState) -> Router {
             }),
         )
         .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/ready", get(maintenance::ready))
         .nest_service(
             "/admin",
             ServeDir::new(&admin).fallback(ServeFile::new(admin.join("index.html"))),
@@ -136,12 +184,31 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/api/{*path}", any(api))
         .layer(DefaultBodyLimit::max(101 * 1024 * 1024))
-        .layer(CorsLayer::very_permissive())
+        .layer(middleware::from_fn_with_state(state.clone(), auth::guard))
+        .layer(
+            CorsLayer::new()
+                .allow_origin(origins)
+                .allow_credentials(true)
+                .allow_methods([
+                    axum::http::Method::GET,
+                    axum::http::Method::POST,
+                    axum::http::Method::PUT,
+                    axum::http::Method::PATCH,
+                    axum::http::Method::DELETE,
+                    axum::http::Method::OPTIONS,
+                ])
+                .allow_headers([axum::http::header::CONTENT_TYPE]),
+        )
+        .layer(
+            TraceLayer::new_for_http().on_response(
+                tower_http::trace::DefaultOnResponse::new().level(tracing::Level::INFO),
+            ),
+        )
         .with_state(state)
 }
 pub async fn api(
     State(state): State<AppState>,
-    Query(query): Query<HashMap<String, String>>,
+    Query(mut query): Query<HashMap<String, String>>,
     request: Request,
 ) -> Result<Response> {
     let path = request
@@ -151,14 +218,25 @@ pub async fn api(
         .trim_end_matches('/')
         .to_owned();
     let method = request.method().to_string();
+    let identity = request.extensions().get::<contracts::Identity>().cloned();
     let bytes = to_bytes(request.into_body(), 5 * 1024 * 1024)
         .await
         .map_err(|_| ApiError::bad("请求体超过 5MB"))?;
-    let body: Value = if bytes.is_empty() {
+    let mut body: Value = if bytes.is_empty() {
         json!({})
     } else {
         serde_json::from_slice(&bytes).map_err(|_| ApiError::bad("JSON 格式错误"))?
     };
+    if path.starts_with("reservations/")
+        && let Some(who) = &identity
+        && who.role == contracts::Role::Student
+    {
+        if !body.is_object() {
+            return Err(ApiError::bad("请求体必须是对象"));
+        }
+        body["studentId"] = who.id.clone().into();
+        query.insert("studentId".into(), who.id.clone());
+    }
     let status = if method == "POST"
         && !path.ends_with("/login")
         && !path.ends_with("/scramble")
@@ -168,13 +246,27 @@ pub async fn api(
     } else {
         StatusCode::OK
     };
-    let data = tokio::task::spawn_blocking(move || {
-        let mut conn = state.db.lock().map_err(ApiError::internal)?;
+    let data = tokio::task::spawn_blocking(move || -> Result<Value> {
         if matches!(method.as_str(), "GET" | "HEAD") {
-            dispatch(&conn, &state, &method, &path, &query, &body)
+            let index = state.next_reader.fetch_add(1, Ordering::Relaxed) % state.readers.len();
+            let conn = state.readers[index].lock().map_err(ApiError::internal)?;
+            // Keep multi-query responses on one consistent WAL snapshot.
+            let tx = conn.unchecked_transaction()?;
+            let result = dispatch(&tx, &state, &method, &path, &query, &body)?;
+            tx.commit()?;
+            Ok(result)
         } else {
+            let mut conn = state.db.lock().map_err(ApiError::internal)?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let result = dispatch(&tx, &state, &method, &path, &query, &body)?;
+            if let Some(who) = identity {
+                let details = if path.ends_with("/resolve-tie") {
+                    body.clone()
+                } else {
+                    json!({})
+                };
+                auth::audit(&tx, &who.id, &format!("{method} {path}"), details)?;
+            }
             tx.commit()?;
             Ok(result)
         }

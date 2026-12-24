@@ -1,6 +1,7 @@
+import { apiFetch as fetch } from '../../../shared/request'
 import React, { useState } from 'react';
 
-export default function LoginOverlay({ onLoginSuccess }: { onLoginSuccess: () => void }) {
+export default function LoginOverlay({ onLoginSuccess, onClose }: { onLoginSuccess: () => void, onClose: () => void }) {
   const [studentId, setStudentId] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -44,6 +45,7 @@ export default function LoginOverlay({ onLoginSuccess }: { onLoginSuccess: () =>
   return (
     <div className="fixed inset-0 z-[999] flex items-center justify-center bg-slate-950 bg-opacity-95 backdrop-blur-md">
       <div className="bg-slate-900 border border-sky-500/30 p-8 rounded-2xl shadow-[0_0_50px_rgba(56,189,248,0.1)] w-[400px]">
+        <button onClick={onClose} className="float-right" aria-label="关闭登录">关闭</button>
         <h2 className="text-3xl font-bold text-center text-transparent bg-clip-text bg-gradient-to-r from-sky-400 to-blue-500 mb-6">
           实验室排课系统
         </h2>
@@ -55,7 +57,7 @@ export default function LoginOverlay({ onLoginSuccess }: { onLoginSuccess: () =>
               type="text"
               value={studentId}
               onChange={(e) => setStudentId(e.target.value)}
-              placeholder="请输入测试学号 (如 20260001)"
+              placeholder="请输入学号"
               className="w-full bg-slate-800 border border-slate-700 text-slate-200 px-4 py-3 rounded-lg focus:outline-none focus:border-sky-500 transition-colors"
             />
           </div>
@@ -66,7 +68,7 @@ export default function LoginOverlay({ onLoginSuccess }: { onLoginSuccess: () =>
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="默认为 123456"
+              placeholder="请输入密码"
               className="w-full bg-slate-800 border border-slate-700 text-slate-200 px-4 py-3 rounded-lg focus:outline-none focus:border-sky-500 transition-colors"
             />
           </div>

@@ -1,4 +1,8 @@
-use crate::{ApiError, Result, array, db, id, integer, number, required, text};
+use crate::{
+    ApiError, Result, array,
+    contracts::{self, ActivityStatus, CreateActivityRequest, ResolveTieRequest},
+    db, id, integer, number, required, text,
+};
 use rand::seq::SliceRandom;
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -11,7 +15,9 @@ fn activity(db: &Connection, n: i64) -> Result<Value> {
     )
 }
 fn check_phase(a: &Value, phase: &str) -> Result<()> {
-    if a["status"] != phase {
+    let actual: ActivityStatus = contracts::parse(&a["status"])?;
+    let expected: ActivityStatus = contracts::parse(&json!(phase))?;
+    if actual != expected {
         Err(ApiError::bad("当前活动阶段不允许此操作"))
     } else {
         Ok(())
@@ -80,7 +86,10 @@ pub fn handle(
             }
         }
         ("POST", Some("create")) => {
-            required(b, "title")?;
+            let request: CreateActivityRequest = contracts::parse(b)?;
+            if request.title.trim().is_empty() || request.title.len() > 200 {
+                return Err(ApiError::bad("标题长度须为 1–200 字节"));
+            }
             let cap = integer(b, "capacity", 1, 1000000)?;
             let slots = array(b, "slots")?;
             if slots.is_empty() || slots.len() > 1000 {
@@ -110,41 +119,6 @@ pub fn handle(
                 )?;
             }
             json!({"message":"新排课任务发布成功！","activityId":n})
-        }
-        ("GET", Some("init-students")) => {
-            // An explicitly requested legacy fixture endpoint; never runs at startup.
-            let count = number(&db::one(db, "SELECT count(*) AS n FROM student", &[])?, "n");
-            if count == 0 {
-                let tx = db.unchecked_transaction()?;
-                for i in 1..=50 {
-                    db::exec(
-                        &tx,
-                        "INSERT INTO student(studentId,name,password) VALUES (?,?,'123456')",
-                        &[
-                            format!("2026{i:04}").into(),
-                            format!("测试学生{i}号").into(),
-                        ],
-                    )?;
-                }
-                tx.commit()?;
-            }
-            json!({"message":if count==0{"成功生成 50 个测试账号；学号 20260001–20260050，密码 123456".to_owned()}else{format!("已有 {count} 个学生账号，无需重复生成")}})
-        }
-        ("POST", Some("login")) => {
-            let s = required(b, "studentId")?;
-            let password = required(b, "password")?;
-            let row = db::query(
-                db,
-                "SELECT studentId,name,password FROM student WHERE studentId=?",
-                &[s.into()],
-            )?
-            .into_iter()
-            .next()
-            .ok_or_else(|| ApiError::bad("学号或密码错误"))?;
-            if text(&row, "password") != password {
-                return Err(ApiError::bad("学号或密码错误"));
-            }
-            json!({"message":"登录成功！","student":{"studentId":row["studentId"],"name":row["name"]}})
         }
         (_, Some(s)) if p.len() == 3 => {
             let n = id(s)?;
@@ -232,6 +206,7 @@ pub fn handle(
                     json!({"message":format!("抢课成功！实验时间：{}",text(&slot,"periodStr"))})
                 }
                 ("POST", "settle") => settle(db, &a)?,
+                ("POST", "resolve-tie") => resolve_tie(db, &a, b)?,
                 ("POST", "end") => {
                     db::exec(
                         db,
@@ -271,6 +246,45 @@ fn settle(db: &Connection, a: &Value) -> Result<Value> {
         )?;
         return Ok(json!({"message":"第5名和第6名平票，请管理员处理！"}));
     }
+    allocate(db, a, &slots[..slots.len().min(5)])
+}
+fn resolve_tie(db: &Connection, a: &Value, body: &Value) -> Result<Value> {
+    check_phase(a, "PENDING_ADMIN")?;
+    let request: ResolveTieRequest = contracts::parse(body)?;
+    if request.reason.trim().is_empty() || request.reason.len() > 1000 {
+        return Err(ApiError::bad("请填写 1–1000 字节的裁决原因"));
+    }
+    let selected: HashSet<i64> = request.slot_ids.iter().map(|n| i64::from(*n)).collect();
+    if selected.len() != 5 || request.slot_ids.len() != 5 {
+        return Err(ApiError::bad("必须选择 5 个不同时间段"));
+    }
+    let slots = db::query(
+        db,
+        "SELECT * FROM time_slot WHERE activityId=? ORDER BY voteCount DESC,id ASC",
+        &[a["id"].clone()],
+    )?;
+    if slots.len() < 6 {
+        return Err(ApiError::bad("没有需要裁决的平票"));
+    }
+    let cutoff = number(&slots[4], "voteCount");
+    if selected.iter().any(|id| {
+        !slots
+            .iter()
+            .any(|s| number(s, "id") == *id && number(s, "voteCount") >= cutoff)
+    }) || slots
+        .iter()
+        .any(|s| number(s, "voteCount") > cutoff && !selected.contains(&number(s, "id")))
+    {
+        return Err(ApiError::bad("必须保留高票时间段，只能在分界平票中选择"));
+    }
+    let selected_slots: Vec<_> = slots
+        .into_iter()
+        .filter(|s| selected.contains(&number(s, "id")))
+        .collect();
+    allocate(db, a, &selected_slots)
+}
+fn allocate(db: &Connection, a: &Value, slots: &[Value]) -> Result<Value> {
+    let n = number(a, "id");
     let mut lucky = 0;
     let mut rng = rand::thread_rng();
     for slot in slots.iter().take(5) {

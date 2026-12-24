@@ -1,3 +1,5 @@
+import AccountsAdmin from './pages/AccountsAdmin'
+import AuthGate from './components/AuthGate'
 // 功能：管理端路由配置。
 import { createBrowserRouter } from 'react-router-dom'
 import TimetableAdmin from './pages/TimetableAdmin'
@@ -12,7 +14,7 @@ import ReservationAdmin from './pages/ReservationAdmin'
 export const router = createBrowserRouter([
   {
     path: '/',
-    element: <App />,
+    element: <AuthGate><App /></AuthGate>,
     children: [
       { index: true, element: <TimetableAdmin /> },
       { path: 'projects', element: <ProjectsAdmin /> },
@@ -21,6 +23,7 @@ export const router = createBrowserRouter([
       { path: 'visualization', element: <VisualizationAdmin /> },
       { path: 'guide', element: <UserGuide /> },
       { path: 'reservation', element: <ReservationAdmin /> },
+      { path: 'accounts', element: <AccountsAdmin /> },
     ]
   }
 ], { basename: '/admin' })

@@ -1,3 +1,4 @@
+import { apiFetch as fetch } from '../../../shared/request'
 import React, { useState } from 'react';
 
 // 假设传入的是当前预约活动的数据

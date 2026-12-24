@@ -1,3 +1,5 @@
+import type { ResolveTieRequest } from '../../../shared/contracts/ResolveTieRequest'
+import { apiFetch as fetch } from '../../../shared/request'
 import React, { useState, useEffect } from 'react';
 import { message, Card, Typography, Space, Tag, Button, Table, Form, Input, InputNumber, Select, Tabs, Popconfirm } from 'antd';
 import { PlayCircleOutlined, SyncOutlined, StopOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
@@ -15,6 +17,8 @@ export default function ReservationAdmin() {
   const [fetchingStats, setFetchingStats] = useState(false);
 
   const [form] = Form.useForm();
+  const [tieSlots,setTieSlots]=useState<number[]>([]);
+  const [tieReason,setTieReason]=useState('');
   // 🌟 新增：给老师端用的时间段翻译机
   const formatTime = (rawStr: string) => {
     if (!rawStr) return '未知时间';
@@ -216,6 +220,16 @@ export default function ReservationAdmin() {
     },
   ];
 
+  const resolveTie = async () => {
+    const body: ResolveTieRequest = { slotIds: tieSlots, reason: tieReason };
+    setLoading(true);
+    try {
+      const response=await fetch(`/api/reservations/${activityId}/resolve-tie`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      const result=await response.json();
+      if(!response.ok) throw new Error(result.message || '裁决失败');
+      message.success(result.data.message); setTieSlots([]); setTieReason(''); await fetchCurrentActivityStats();
+    } catch(error) {message.error((error as Error).message)} finally {setLoading(false)}
+  };
   return (
     <div style={{ maxWidth: 1200, margin: '40px auto' }}>
       <Title level={2} style={{ textAlign: 'center', marginBottom: 30 }}>⚙️ 实验室排课中控系统</Title>
@@ -224,7 +238,16 @@ export default function ReservationAdmin() {
         
         {/* 🏆 Tab 1: 数据看板与控制台 */}
         <Tabs.TabPane tab="📊 当前活动监控面板" key="1">
-          <Card bordered={false} >
+          {currentStatus === 'PENDING_ADMIN' && <Card title="平票裁决" style={{marginBottom:16}}>
+        <p>请选择最终入选的 5 个时间段；高于分界票数的时间段必须保留。确认后将进行摇号并开放补选。</p>
+        <Select mode="multiple" aria-label="裁决时间段" value={tieSlots} onChange={setTieSlots} style={{width:'100%',marginBottom:12}}
+          options={slotStats.map(s=>({value:s.id,label:`${formatTime(s.periodStr)}（${s.voteCount}票）`}))} />
+        <Input.TextArea aria-label="裁决原因" placeholder="填写裁决原因，将保留操作记录" value={tieReason} onChange={e=>setTieReason(e.target.value)} />
+        <Popconfirm title="确认裁决并开始摇号？" onConfirm={resolveTie}>
+          <Button type="primary" loading={loading} disabled={tieSlots.length!==5 || !tieReason.trim()} style={{marginTop:12}}>确认裁决</Button>
+        </Popconfirm>
+      </Card>}
+      <Card bordered={false} >
             {/* 状态指示器 */}
             <Space style={{ marginBottom: 24, fontSize: 16 }} size="large">
               <Text strong>当前排课活动阶段：</Text>

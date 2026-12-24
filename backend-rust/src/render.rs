@@ -36,7 +36,16 @@ pub fn build(db: &Connection, q: &HashMap<String, String>) -> Result<Value> {
     let start = time::date(&config::get(db, "semesterStartMondayISO", "2025-09-01")?)?;
     let end = time::monday(day.max(start)) + Duration::days(6);
     let labs = db::query(db, "SELECT * FROM labs ORDER BY id", &[])?;
-    let all = db::query(db, "SELECT * FROM sessions ORDER BY id", &[])?;
+    let semester_end = start
+        .checked_add_months(Months::new(4))
+        .ok_or_else(|| ApiError::bad("学期日期超出范围"))?;
+    let lower = start.min(time::monday(day));
+    let upper = end.max(semester_end);
+    let all = db::query(
+        db,
+        "SELECT * FROM sessions WHERE date BETWEEN ? AND ? ORDER BY id",
+        &[lower.to_string().into(), upper.to_string().into()],
+    )?;
     let rows = range(&all, start, end);
     let semester = range(
         &all,

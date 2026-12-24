@@ -1,3 +1,4 @@
+import { apiFetch as fetch } from '../../../shared/request'
 import React, { useState, useEffect } from 'react';
 
 const DAYS = ['周一', '周二', '周三', '周四', '周五'];

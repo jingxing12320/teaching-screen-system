@@ -1,3 +1,4 @@
+import { apiFetch as fetch } from '../../../shared/request'
 import React, { useState, useEffect } from 'react';
 
 export default function ScrambleReservationModal({ isOpen, onClose }: { isOpen: boolean, onClose: () => void }) {

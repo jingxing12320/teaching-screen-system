@@ -3,9 +3,10 @@
   "private": true,
   "version": "1.0.0",
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "concurrently": "^8.2.2",
-    "wait-on": "^7.0.1",
-    "typescript": "^5.5.4"
+    "typescript": "^5.5.4",
+    "wait-on": "^7.0.1"
   },
   "scripts": {
     "setup": "npm ci && npm --prefix admin-frontend ci && npm --prefix big-screen-frontend ci && cargo fetch --locked",
@@ -20,8 +21,6 @@
     "dev": "concurrently --kill-others --names backend,admin,screen \"cargo run --locked\" \"npm --prefix admin-frontend run dev -- --host 0.0.0.0 --port 5173 --strictPort\" \"npm --prefix big-screen-frontend run dev -- --host 0.0.0.0 --port 5174 --strictPort\"",
     "test": "cargo test --locked",
     "check": "cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings",
-    "test:compat": "node scripts/compare-render.cjs"
+    "test:e2e": "node scripts/run-e2e.mjs"
   }
 }
-
-

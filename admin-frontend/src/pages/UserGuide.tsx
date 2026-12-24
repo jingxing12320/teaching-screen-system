@@ -1,3 +1,4 @@
+import { apiFetch as fetch } from '../../../shared/request'
 // 功能：用户指南页面（Markdown 渲染、目录与搜索）。
 import { useEffect, useRef, useState } from 'react'
 import { Layout, Typography } from 'antd'

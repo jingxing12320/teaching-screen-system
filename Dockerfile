@@ -28,5 +28,5 @@ EXPOSE 3000
 # The server already handles SIGINT for graceful shutdown.
 STOPSIGNAL SIGINT
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-    CMD curl --fail --silent --show-error http://127.0.0.1:3000/health || exit 1
+    CMD curl --fail --silent --show-error http://127.0.0.1:3000/ready || exit 1
 ENTRYPOINT ["/usr/local/bin/teaching-screen-server"]

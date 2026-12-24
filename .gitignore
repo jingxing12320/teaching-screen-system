@@ -36,3 +36,6 @@ logs/
 
 # Rust build output
 /target/
+
+/playwright-report/
+/test-results/
