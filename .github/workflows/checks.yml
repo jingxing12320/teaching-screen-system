@@ -1,28 +1,79 @@
 name: checks
 on: [push, pull_request]
+env:
+  RUST_VERSION: '1.93.1'
 jobs:
-  test:
+  backend:
+    name: Rust checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+  frontend:
+    name: Frontend builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-      - run: npm ci && npm --prefix admin-frontend ci && npm --prefix big-screen-frontend ci
-      - run: npm run build:frontend
+          cache-dependency-path: |
+            admin-frontend/package-lock.json
+            big-screen-frontend/package-lock.json
+      - run: npm --prefix admin-frontend ci
+      - run: npm --prefix big-screen-frontend ci
+      - name: Build admin frontend
+        run: npm --prefix admin-frontend run build
+      - name: Build screen frontend
+        run: npm --prefix big-screen-frontend run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: |
+            admin-frontend/dist/
+            big-screen-frontend/dist/
+          if-no-files-found: error
+  e2e:
+    name: Browser workflows
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: .
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
-      - run: docker build -t teaching-screen-test .
-      - run: node scripts/docker-smoke.mjs
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: playwright-report
-          path: playwright-report/
+          path: |
+            playwright-report/
+            test-results/
+  docker:
+    name: Docker backup and restore
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: docker build --build-arg RUST_VERSION=${{ env.RUST_VERSION }} -t teaching-screen-test .
+      - run: node scripts/docker-smoke.mjs

@@ -190,4 +190,6 @@ docker compose up -d
 - 大屏网络请求有 15 秒超时、GET 有限重试、无取消信号的相同 GET 去重；轮询在上次完成后再调度，失败时退避至 30 秒。每分钟重新获取统计，避免只依赖版本号刷新；离线保留最近数据并显示最后更新时间。
 - 登录、身份、密码、创建预约、平票裁决使用 Rust 请求结构和状态枚举。`cargo test --lib` 自动导出 `shared/contracts/` TypeScript 类型；前端直接导入，避免重复定义。其他历史接口暂保留兼容 JSON 契约。
 - `/api/openapi.json` 自动生成认证与已类型化预约接口文档；它不是全部历史 API 的目录。
-- `.github/workflows/checks.yml` 执行格式检查、Clippy、后端测试、前端构建、Playwright 和 Docker 重启持久化验证。浏览器测试使用 3100 端口和临时数据；不会使用业务数据库。
+- `.github/workflows/checks.yml` 固定 Rust 1.93.1，拆分后端、前端、浏览器和 Docker 检查。前端构建产物交给浏览器任务复用；浏览器测试使用 3100 端口和临时数据，不会使用业务数据库。
+- Docker 测试覆盖重启持久化、停服备份、独立空卷恢复、恢复后媒体逐字节下载及 Range 请求、旧会话失效与重新登录。先执行 `docker build -t teaching-screen-test .`，再执行 `node scripts/docker-smoke.mjs`。
+- 实际验证结果及已核实的 Actions 链接见 [2026-12-30 验证记录](docs/verification-2026-12-30.md)。本地验证与远端 CI 结果分别记录。
